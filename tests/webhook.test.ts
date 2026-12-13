@@ -4,10 +4,17 @@ import {
   verifyWebhookSignature,
   parseWebhookEvent,
   createWebhookHandler,
+  expressWebhookMiddleware,
 } from "../src/webhook.ts"
 import {
   DISCONNECT_REASONS,
   PAIRING_FAILURE_REASONS,
+  WEBHOOK_EVENTS,
+  type AccountSecurityData,
+  type ConnectedData,
+  type IncomingMessage,
+  type PollVoteData,
+  type QREventData,
   type DisconnectedData,
   type KnownWebhookEvent,
   type PairingFailedData,
@@ -122,10 +129,23 @@ describe("verifyWebhook", () => {
     }
   })
 
-  test("no v2 header: falls back to the legacy x-wi-signature; nothing at all is rejected", async () => {
+  test("no v2 header: the legacy x-wi-signature alone is rejected (it can be replayed)", async () => {
     const legacy = await generateSignature(PAYLOAD, SECRET)
-    expect(await verifyWebhook(PAYLOAD, { "x-wi-signature": legacy }, SECRET)).toBe(true)
+    expect(await verifyWebhook(PAYLOAD, { "x-wi-signature": legacy }, SECRET)).toBe(false)
     expect(await verifyWebhook(PAYLOAD, {}, SECRET)).toBe(false)
+  })
+
+  test("allowLegacySignature accepts a valid legacy-only delivery, still not a forged one", async () => {
+    const legacy = await generateSignature(PAYLOAD, SECRET)
+    const opts = { allowLegacySignature: true }
+    expect(await verifyWebhook(PAYLOAD, { "x-wi-signature": legacy }, SECRET, opts)).toBe(true)
+    expect(await verifyWebhook(PAYLOAD.replace("Hello", "Hi"), { "x-wi-signature": legacy }, SECRET, opts)).toBe(false)
+    expect(await verifyWebhook(PAYLOAD, {}, SECRET, opts)).toBe(false)
+  })
+
+  test("an empty secret never verifies", async () => {
+    const v2 = `t=${NOW},v1=${"0".repeat(64)}`
+    expect(await verifyWebhook(PAYLOAD, { "x-wi-signature-v2": v2 }, "", { now: NOW })).toBe(false)
   })
 
   test("accepts a Uint8Array body", async () => {
@@ -153,10 +173,18 @@ describe("parseWebhookEvent", () => {
 
 // ─── createWebhookHandler ─────────────────────────────────────────────────────
 
-async function makeRequest(body: string, sig: string): Promise<Request> {
+/**
+ * A delivery as the server sends it: `x-wi-signature-v2` over `body` plus the
+ * legacy `sig`. A bad `sig` alone does not reject it; a bad body does.
+ */
+async function makeRequest(body: string, sig: string, signedBody: string = body): Promise<Request> {
   return new Request("https://example.com/webhook", {
     method: "POST",
-    headers: { "content-type": "application/json", "x-wi-signature": sig },
+    headers: {
+      "content-type": "application/json",
+      "x-wi-signature": sig,
+      "x-wi-signature-v2": await generateSignatureV2(signedBody, SECRET),
+    },
     body,
   })
 }
@@ -171,7 +199,7 @@ describe("createWebhookHandler", () => {
 
   test("returns 401 for invalid signature", async () => {
     const handler = createWebhookHandler({ secret: SECRET })
-    const res = await handler(await makeRequest(PAYLOAD, "sha256=bad"))
+    const res = await handler(await makeRequest(PAYLOAD, "sha256=bad", "{\"forged\":true}"))
     expect(res.status).toBe(401)
   })
 
@@ -499,5 +527,110 @@ describe("session_metadata", () => {
     const res = await handler(await makeRequest(body, await generateSignature(body, SECRET)))
     expect(res.status).toBe(204)
     expect(seen).toEqual({ purpose: "clientes" })
+  })
+})
+
+describe("event catalog", () => {
+  test("WEBHOOK_EVENTS lists the current names, without the old ones", () => {
+    for (const name of ["message.edit", "message.delete", "poll.vote", "account.security", "group.update", "call_offer", "connection.unstable", "connecting"]) {
+      expect(WEBHOOK_EVENTS).toContain(name as (typeof WEBHOOK_EVENTS)[number])
+    }
+    expect(WEBHOOK_EVENTS as readonly string[]).not.toContain("message.deleted")
+    expect(WEBHOOK_EVENTS as readonly string[]).not.toContain("call.incoming")
+    expect(new Set(WEBHOOK_EVENTS).size).toBe(WEBHOOK_EVENTS.length)
+  })
+
+  const signed = async (event: string, data: Record<string, unknown>) => {
+    const body = JSON.stringify({ event, session_id: "sess-1", data, timestamp: "t" })
+    return makeRequest(body, await generateSignature(body, SECRET))
+  }
+
+  test("onPollVote gets the vote", async () => {
+    let got: PollVoteData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onPollVote: (e) => { got = e.data } })
+    const data = {
+      chat: "120363@g.us", sender: "5511@s.whatsapp.net", pollId: "p1", messageId: "m1",
+      fromMe: false, timestamp: 1, selectedOptionHashes: ["ab"], votes: ["Bun"],
+    }
+    expect((await handler(await signed("poll.vote", data))).status).toBe(204)
+    expect(got).toEqual(data)
+  })
+
+  test("onQR gets the QR text in `code` (the field the server sends) and the PNG", async () => {
+    let got: QREventData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onQR: (e) => { got = e.data } })
+    const data = { code: "2@abc,def,ghi", qrImage: "data:image/png;base64,iVBOR", at: "2026-12-12T10:00:00.000Z" }
+    await handler(await signed("qr", data))
+    expect(got?.code).toBe("2@abc,def,ghi")
+    expect(got?.qrImage).toBe("data:image/png;base64,iVBOR")
+  })
+
+  test("onConnecting and onAccountRestricted are called", async () => {
+    const seen: string[] = []
+    const handler = createWebhookHandler({
+      secret: SECRET,
+      onConnecting: (e) => { seen.push(`${e.event}:${e.data.at}`) },
+      onAccountRestricted: (e) => { seen.push(`${e.event}:${e.data.is_active}`) },
+    })
+    await handler(await signed("connecting", { at: "2026-12-12T10:00:00.000Z" }))
+    await handler(await signed("account.restricted", { is_active: true, enforcement_type: "ban", ends_at: 0 }))
+    expect(seen).toEqual(["connecting:2026-12-12T10:00:00.000Z", "account.restricted:true"])
+  })
+
+  test("expressWebhookMiddleware verifies a raw Buffer body (express.raw)", async () => {
+    let got: string | undefined
+    const mw = expressWebhookMiddleware({ secret: SECRET, onMessage: (e) => { got = e.data.id } })
+    const body = JSON.stringify({ event: "message", session_id: "s", data: { id: "m1", chat: "c", sender: "x" }, timestamp: "t" })
+    let status = 0
+    await mw(
+      { headers: { "x-wi-signature-v2": await generateSignatureV2(body, SECRET) }, body: Buffer.from(body) },
+      { status: (code) => { status = code; return { send: () => {}, end: () => {} } } },
+    )
+    expect(status).toBe(204)
+    expect(got).toBe("m1")
+  })
+
+  test("onAccountSecurity gets device_linked", async () => {
+    let got: AccountSecurityData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onAccountSecurity: (e) => { got = e.data } })
+    const data = { kind: "device_linked", origin: "whatsapp", at: "2026-12-12T10:00:00.000Z", detail: { device: 3, hosted: false } }
+    await handler(await signed("account.security", data))
+    expect(got?.kind).toBe("device_linked")
+    expect(got?.detail).toEqual({ device: 3, hosted: false })
+  })
+
+  test("onConnected gets the session state and phoneChanged", async () => {
+    let got: ConnectedData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onConnected: (e) => { got = e.data } })
+    const data = {
+      phone: "5541987487291",
+      at: "2026-11-16T16:01:31.123Z",
+      session: { status: "connected", previousStatus: "logged_out", statusAt: "2026-11-16T16:01:31.123Z", statusVersion: 12, account: { type: "business", platform: "smba" } },
+      phoneChanged: true,
+      previousPhone: "5541996756643",
+    }
+    await handler(await signed("connected", data))
+    expect(got?.session?.statusVersion).toBe(12)
+    expect(got?.phoneChanged).toBe(true)
+  })
+
+  test("a message with sender, button_response and senderDevice is typed", async () => {
+    let got: IncomingMessage | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onMessage: (e) => { got = e.data } })
+    const data = {
+      id: "m1", chat: "5511@s.whatsapp.net", sender: "5511@s.whatsapp.net", fromMe: false,
+      type: "button_response", timestamp: 1, button: { id: "confirm", text: "Confirm" },
+      quoted: { id: "3EB0", participant: "5511@s.whatsapp.net" },
+    }
+    await handler(await signed("message", data))
+    expect(got?.sender).toBe("5511@s.whatsapp.net")
+    expect(got?.button?.id).toBe("confirm")
+  })
+
+  test("an event outside the typed callbacks still reaches onEvent", async () => {
+    const seen: string[] = []
+    const handler = createWebhookHandler({ secret: SECRET, onEvent: (e) => { seen.push(e.event) } })
+    await handler(await signed("message.delete", { id: "m1" }))
+    expect(seen).toEqual(["message.delete"])
   })
 })

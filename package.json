@@ -50,8 +50,8 @@
     "test": "bun test"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "bun-types": "^1.4.3",
+    "@types/node": "^26.6.12",
+    "bun-types": "^1.4.5",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3"
   }

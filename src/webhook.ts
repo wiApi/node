@@ -1,7 +1,13 @@
 import type {
+  AccountRestrictedData,
+  AccountSecurityData,
+  ConnectedData,
+  ConnectingData,
   DisconnectedData,
   PairingFailedData,
   PairingSucceededData,
+  PollVoteData,
+  QREventData,
   ReceiptData,
   WebhookEvent,
   WebhookHandlerOptions,
@@ -47,8 +53,15 @@ function headerValue(headers: WebhookHeaders, name: string): string | undefined 
 }
 
 export interface VerifyWebhookOptions {
-  /** Max age (or clock skew) of `x-wi-timestamp`, in seconds. Default 300 (5 minutes). */
+  /** Max age (or clock skew) of the signature timestamp, in seconds. Default 300 (5 minutes). */
   toleranceSeconds?: number
+  /**
+   * Accept a delivery that carries only the legacy `x-wi-signature` (no
+   * timestamp, so a captured delivery can be replayed forever). Default
+   * `false`: every current delivery carries `x-wi-signature-v2`, and accepting
+   * the legacy header alone would let anyone strip v2 and replay.
+   */
+  allowLegacySignature?: boolean
   /** Current time in unix seconds; for tests. */
   now?: number
 }
@@ -59,9 +72,8 @@ export interface VerifyWebhookOptions {
  * Checks `x-wi-signature-v2: t=<unix seconds>,v1=<hex>`, the HMAC-SHA256 of
  * `<t>.<rawBody>`, and rejects it when `t` is further than `toleranceSeconds`
  * (default 300) from now: a captured request cannot be replayed later, and a
- * tampered timestamp fails the signature. Deliveries that carry no v2 header
- * (older servers) fall back to the legacy `x-wi-signature` body signature,
- * which has no replay protection.
+ * tampered timestamp fails the signature. A delivery without the v2 header is
+ * rejected unless `allowLegacySignature` is set.
  *
  * @param rawBody - The raw request body, exactly as received
  * @param headers - Request headers (`Headers` or a plain object)
@@ -73,8 +85,10 @@ export async function verifyWebhook(
   secret: string,
   options: VerifyWebhookOptions = {},
 ): Promise<boolean> {
+  if (!secret) return false
   const v2 = headerValue(headers, SIGNATURE_V2_HEADER)
   if (v2 === undefined) {
+    if (!options.allowLegacySignature) return false
     const legacy = headerValue(headers, SIGNATURE_HEADER)
     return legacy ? verifyWebhookSignature(rawBody, legacy, secret) : false
   }
@@ -147,14 +161,12 @@ export function createWebhookHandler(
   return async (req: Request): Promise<Response> => {
     const rawBody = await req.text()
 
-    const valid = await verifyWebhook(
-      rawBody,
-      req.headers,
-      options.secret,
-      options.toleranceSeconds === undefined
-        ? {}
-        : { toleranceSeconds: options.toleranceSeconds },
-    )
+    const verify: VerifyWebhookOptions = {}
+    if (options.toleranceSeconds !== undefined) verify.toleranceSeconds = options.toleranceSeconds
+    if (options.allowLegacySignature !== undefined) {
+      verify.allowLegacySignature = options.allowLegacySignature
+    }
+    const valid = await verifyWebhook(rawBody, req.headers, options.secret, verify)
     if (!valid) {
       return new Response("Invalid signature", { status: 401 })
     }
@@ -179,20 +191,32 @@ export function createWebhookHandler(
         case "receipt":
           await options.onReceipt?.(event as WebhookEvent<ReceiptData>)
           break
+        case "connecting":
+          await options.onConnecting?.(event as WebhookEvent<ConnectingData>)
+          break
         case "connected":
-          await options.onConnected?.(event as WebhookEvent<{ phone: string }>)
+          await options.onConnected?.(event as WebhookEvent<ConnectedData>)
           break
         case "disconnected":
           await options.onDisconnected?.(event as WebhookEvent<DisconnectedData>)
           break
         case "qr":
-          await options.onQR?.(event as WebhookEvent<{ qr: string }>)
+          await options.onQR?.(event as WebhookEvent<QREventData>)
           break
         case "pairing.failed":
           await options.onPairingFailed?.(event as WebhookEvent<PairingFailedData>)
           break
         case "pairing.succeeded":
           await options.onPairingSucceeded?.(event as WebhookEvent<PairingSucceededData>)
+          break
+        case "poll.vote":
+          await options.onPollVote?.(event as WebhookEvent<PollVoteData>)
+          break
+        case "account.security":
+          await options.onAccountSecurity?.(event as WebhookEvent<AccountSecurityData>)
+          break
+        case "account.restricted":
+          await options.onAccountRestricted?.(event as WebhookEvent<AccountRestrictedData>)
           break
       }
     } catch (err) {
@@ -205,22 +229,21 @@ export function createWebhookHandler(
 }
 
 /**
- * Express/Connect middleware adapter.
+ * Express/Connect middleware adapter. The signature covers the exact bytes
+ * received, so mount it with a raw body parser (`express.raw({ type: "*\/*" })`)
+ * or set `req.rawBody`. A body already parsed to an object is re-serialized,
+ * which only verifies when it matches the original byte for byte.
  *
  * @example
- * app.post("/webhook", expressWebhookMiddleware({ secret: "...", onMessage: ... }))
+ * app.post("/webhook", express.raw({ type: "*\/*" }), expressWebhookMiddleware({ secret: "...", onMessage: ... }))
  */
 export function expressWebhookMiddleware(options: WebhookHandlerOptions) {
   const handler = createWebhookHandler(options)
   return async (
-    req: { headers: Record<string, string | string[] | undefined>; body?: unknown; rawBody?: string },
+    req: { headers: Record<string, string | string[] | undefined>; body?: unknown; rawBody?: string | Uint8Array },
     res: { status: (code: number) => { send: (body: string) => void; end: () => void } },
   ) => {
-    // Express with raw body — prefer rawBody string, fall back to JSON-serialized body
-    const rawBody =
-      typeof req.rawBody === "string"
-        ? req.rawBody
-        : JSON.stringify(req.body ?? {})
+    const rawBody = rawBodyOf(req)
 
     const headers = new Headers()
     for (const [key, val] of Object.entries(req.headers)) {
@@ -231,7 +254,7 @@ export function expressWebhookMiddleware(options: WebhookHandlerOptions) {
     const fakeReq = new Request("https://webhook", {
       method: "POST",
       headers,
-      body: rawBody,
+      body: typeof rawBody === "string" ? rawBody : new TextDecoder().decode(rawBody),
     })
 
     const fakeRes = await handler(fakeReq)
@@ -239,4 +262,11 @@ export function expressWebhookMiddleware(options: WebhookHandlerOptions) {
     const text = await fakeRes.text()
     res.status(fakeRes.status).send(text)
   }
+}
+
+/** `rawBody` (string or bytes), then a raw `body` (`Buffer` is a `Uint8Array`), then a parsed one. */
+function rawBodyOf(req: { body?: unknown; rawBody?: string | Uint8Array }): string | Uint8Array {
+  if (req.rawBody !== undefined) return req.rawBody
+  if (typeof req.body === "string" || req.body instanceof Uint8Array) return req.body
+  return JSON.stringify(req.body ?? {})
 }

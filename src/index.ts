@@ -1,6 +1,11 @@
 export { Wi } from "./client.ts"
 export { Session } from "./session.ts"
+export { Groups } from "./groups.ts"
+export { Webhooks } from "./webhooks-api.ts"
+export { MediaClient } from "./media.ts"
+export type { UploadBody } from "./media.ts"
 export { WiError } from "./error.ts"
+export type { WiErrorCode, WiErrorOptions } from "./error.ts"
 export {
   verifyWebhook,
   verifyWebhookSignature,
@@ -9,12 +14,24 @@ export {
   expressWebhookMiddleware,
 } from "./webhook.ts"
 export type { VerifyWebhookOptions } from "./webhook.ts"
-export { DISCONNECT_REASONS, PAIRING_FAILURE_REASONS } from "./types.ts"
+export { DISCONNECT_REASONS, PAIRING_FAILURE_REASONS, WEBHOOK_EVENTS } from "./types.ts"
 export type {
   WiConfig,
+  SendOptions,
+  Recipient,
+  // sessions
   SessionStatus,
+  SessionStatusOptions,
+  SessionConnectionStatus,
+  SessionAccount,
+  SessionLastDisconnect,
+  LastPairing,
   QRCode,
   PairPhoneResult,
+  ConnectResult,
+  PauseResult,
+  ResumeResult,
+  // messages
   MessageResponse,
   SendTextParams,
   SendImageParams,
@@ -27,13 +44,82 @@ export type {
   SendPollParams,
   SendReactionParams,
   SendLinkParams,
+  SendButtonsParams,
+  ReplyButton,
+  SendCtaParams,
+  CtaButton,
+  CtaHeader,
+  SendListParams,
+  ListSection,
+  ListRow,
+  SendVoiceParams,
+  EditMessageParams,
+  DeleteMessageParams,
   MarkReadParams,
   PresenceParams,
+  // contacts
+  CheckNumberResult,
+  // groups
+  ListGroupsParams,
+  ListGroupsResult,
+  GroupSummary,
+  GroupParticipant,
+  GroupInfo,
+  GroupInfoResult,
+  CreateGroupParams,
+  CreateGroupResult,
+  ParticipantAction,
+  UpdateParticipantsParams,
+  UpdateParticipantsResult,
+  ParticipantResult,
+  GroupInviteRef,
+  GroupInviteInfoResult,
+  GroupRole,
+  DetailedParticipant,
+  DetailedParticipantsResult,
+  InviteLinkResult,
+  JoinGroupResult,
+  SendGroupInviteParams,
+  SendGroupInviteResult,
+  GroupJoinRequest,
+  UpdateJoinRequestsParams,
+  UpdatedParticipant,
+  GroupEphemeralExpiration,
+  GroupOperationResult,
+  // webhook management
+  Webhook,
+  WebhookSubscription,
+  CreateWebhookParams,
+  UpdateWebhookParams,
+  ListWebhooksParams,
+  ListWebhooksResult,
+  DeleteWebhookResult,
+  WebhookDelivery,
+  ListDeliveriesParams,
+  ReplayDeliveryResult,
+  // media
+  Media,
+  MediaUpload,
+  MediaPurpose,
+  CreateMediaUploadParams,
+  UploadMediaParams,
+  // webhook events
   WebhookEventType,
+  KnownWebhookEventType,
   WebhookEvent,
+  WebhookEventSession,
   SessionMetadata,
   IncomingMessage,
+  IncomingMessageType,
   KnownWebhookEvent,
+  WebhookSessionState,
+  ConnectingData,
+  ConnectedData,
+  QREventData,
+  PollVoteData,
+  AccountSecurityData,
+  AccountSecurityKind,
+  AccountRestrictedData,
   DisconnectedData,
   DisconnectReason,
   PairingMethod,

@@ -32,8 +32,14 @@ describe("Session.sendText", () => {
 
   test("sends correct body", async () => {
     const { session, requests } = client()
+    await session.sendText({ to: "5511999999999", text: "Hello!", replyTo: "prev_id" })
+    expect(requests[0]!.body).toEqual({ to: "5511999999999", text: "Hello!", replyTo: "prev_id" })
+  })
+
+  test("sends the deprecated quoted as replyTo", async () => {
+    const { session, requests } = client()
     await session.sendText({ to: "5511999999999", text: "Hello!", quoted: "prev_id" })
-    expect(requests[0]!.body).toEqual({ to: "5511999999999", text: "Hello!", quoted: "prev_id" })
+    expect(requests[0]!.body).toEqual({ to: "5511999999999", text: "Hello!", replyTo: "prev_id" })
   })
 
   test("returns messageId from response", async () => {
