@@ -12,6 +12,8 @@ Covers API 1.42.0. Every 0.2.0 method and export still exists. Check before upgr
 - `verifyWebhook` and `createWebhookHandler` now reject a delivery without `x-wi-signature-v2` (every current delivery has it). Only a receiver behind something that strips that header needs `allowLegacySignature: true`, which gives up replay protection.
 - Webhook payload types follow what the server sends, so code that read fields the server never sent stops compiling: `QREventData.qr` is `code`, `IncomingMessage.from` is optional (use `sender`), `quoted` is `{ id, participant? }`, `CreateGroupResult` is `{ success, group }`.
 - Routes outside `/sessions/{id}` send the session as `?session_id=` instead of the `x-instance` header.
+- `events` on `webhooks.create` / `update` no longer accepts `"messages"` or `"connection"` (the API always answered `400 invalid_events`): subscribe `message` and `connected`.
+- `webhooks.create()` without `secret` now generates one, so that webhook's deliveries are signed. Store the returned `secret`.
 
 ### Added
 - Interactive sends: `sendButtons` (`/chat/send/buttons`), `sendCta` (`/chat/send/cta`: `url`, `copy` and `call` buttons, `image` / `video` / `document` header) and `sendList` (`/chat/send/list`)
