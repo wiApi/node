@@ -653,8 +653,8 @@ export interface Webhook {
   sessionId: string
   url: string
   /**
-   * Only in the response of `create` (and of `update` when it sets one).
-   * Store it: later responses carry only `hasSecret`.
+   * Only in the response of `create`. Store it: `list` and `update` carry
+   * only `hasSecret` and `secretFingerprint`.
    */
   secret?: string
   hasSecret: boolean
