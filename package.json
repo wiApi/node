@@ -1,6 +1,6 @@
 {
   "name": "wi-api",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Official Node.js SDK for the wi-api WhatsApp platform",
   "author": "wi-api <wi@codeatlas.com.br>",
   "license": "MIT",

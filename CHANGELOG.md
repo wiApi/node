@@ -5,9 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-13
 
-Covers API 1.42.0. Nothing from 0.2.0 was removed or renamed.
+Covers API 1.42.0. Every 0.2.0 method and export still exists. Check before upgrading:
+
+- `verifyWebhook` and `createWebhookHandler` now reject a delivery without `x-wi-signature-v2` (every current delivery has it). Only a receiver behind something that strips that header needs `allowLegacySignature: true`, which gives up replay protection.
+- Webhook payload types follow what the server sends, so code that read fields the server never sent stops compiling: `QREventData.qr` is `code`, `IncomingMessage.from` is optional (use `sender`), `quoted` is `{ id, participant? }`, `CreateGroupResult` is `{ success, group }`.
+- Routes outside `/sessions/{id}` send the session as `?session_id=` instead of the `x-instance` header.
 
 ### Added
 - Interactive sends: `sendButtons` (`/chat/send/buttons`), `sendCta` (`/chat/send/cta`: `url`, `copy` and `call` buttons, `image` / `video` / `document` header) and `sendList` (`/chat/send/list`)
